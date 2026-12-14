@@ -517,10 +517,20 @@ void PythonEngineWorker::doRun(const QString &script, const QFileInfo &scriptFil
 		mMainContext.evalScript(script);
 	}
 
+	// The evaluation is over. Move to `ready` under the same mutex that guards stopScript(), before any
+	// further Python work (releaseContext() takes the GIL again). Otherwise a concurrent stopScript() can
+	// still observe `running` after evalScript() returned and enter abortPythonInterpreter()/
+	// PyGILState_Ensure for an already finished script, racing releaseContext() for the GIL and hanging in
+	// the CPython GIL handoff.
+	bool wasError = false;
+	{
+		QMutexLocker locker(&mScriptStateMutex);
+		wasError = mState != ready && PythonQt::self()->hadError();
+		mState = ready;
+	}
+
 	QLOG_INFO() << "PythonEngineWorker: evaluation ended";
 
-	auto wasError = mState != ready && PythonQt::self()->hadError();
-	mState = ready;
 	QCoreApplication::processEvents(); //dispatch events before reset
 	mScriptExecutionControl->reset();
 	releaseContext();
